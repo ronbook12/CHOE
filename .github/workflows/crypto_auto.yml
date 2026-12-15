@@ -1,0 +1,142 @@
+# 0원 크립토 자동화 파이프라인 — GitHub Actions (무료 플랜)
+#
+# 전제: 이 저장소의 '루트'가 crypto-media-auto 폴더입니다.
+#       (collect.py, generate.py, publish.py, .github/ 가 한 줄에 있어야 함)
+#
+# 스케줄: 하루 4회 (KST 07:50 / 11:50 / 17:50 / 21:50)
+#   GitHub cron은 UTC 기준입니다. KST = UTC+9 이므로 9시간을 뺀 값을 적습니다.
+#   22:50 UTC(전날) = 07:50 KST, 02:50 UTC = 11:50 KST, 08:50 UTC = 17:50 KST, 12:50 UTC = 21:50 KST
+#   ※ 무료 러너는 혼잡하면 5~20분 늦게 시작할 수 있습니다(정시 보장 없음).
+#   ※ 바이낸스 선물 API는 한국 IP에서 HTTP 451이지만, Actions 러너는 미국/유럽이라 정상 수집됩니다.
+#
+# 수동 실행: Actions 탭 → 이 워크플로 → Run workflow → mode=dry-run(미리보기) / live(실제 발행)
+
+name: crypto-auto
+
+on:
+  schedule:
+    - cron: '50 22 * * *'   # 07:50 KST — 아침 시황
+    - cron: '50 2 * * *'    # 11:50 KST — 점심
+    - cron: '50 8 * * *'    # 17:50 KST — 저녁
+    - cron: '50 12 * * *'   # 21:50 KST — 미국장 전
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry-run = 미리보기만(전송 안 함) / live = 실제 발행'
+        type: choice
+        options: [dry-run, live]
+        default: dry-run
+      mock:
+        description: 'Gemini 없이 템플릿 초안으로 테스트 (키 없이 파이프라인 확인)'
+        type: boolean
+        default: false
+      symbols:
+        description: '심볼 (쉼표 구분)'
+        default: 'BTCUSDT,ETHUSDT'
+      channels:
+        description: '발행 채널 (쉼표 구분: telegram,x,youtube)'
+        default: 'telegram,x'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crypto-auto
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Seoul
+      PYTHONUNBUFFERED: '1'
+      SYMBOLS: ${{ inputs.symbols || 'BTCUSDT,ETHUSDT' }}
+      # ── Secrets (Settings → Secrets and variables → Actions 에서 등록) ──
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      X_API_KEY: ${{ secrets.X_API_KEY }}
+      X_API_SECRET: ${{ secrets.X_API_SECRET }}
+      X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+      X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+      AFFILIATE_LINK: ${{ secrets.AFFILIATE_LINK }}
+      AFFILIATE_LABEL: ${{ secrets.AFFILIATE_LABEL }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+
+    steps:
+      - name: 0) 코드 받기
+        uses: actions/checkout@v4
+
+      - name: 0) 파이썬 준비
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 0) 의존성 확인 (표준 라이브러리만 사용 → 설치할 것 없음)
+        run: python3 -m pip install -r requirements.txt
+
+      - name: 0) 실행 모드 결정
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "publish=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
+            echo "mock=${{ inputs.mock }}" >> "$GITHUB_OUTPUT"
+            echo "channels=${{ inputs.channels }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=live" >> "$GITHUB_OUTPUT"
+            echo "mock=false" >> "$GITHUB_OUTPUT"
+            echo "channels=telegram,x" >> "$GITHUB_OUTPUT"
+          fi
+          echo "KST now: $(date '+%Y-%m-%d %H:%M')"
+
+      - name: 1) 수집 (무료 공개 API)
+        run: python3 collect.py --out output/latest_raw.json
+
+      - name: 2) 초안 생성 + 수치·금지어 검증
+        id: gen
+        run: |
+          if [ "${{ steps.mode.outputs.mock }}" = "true" ]; then
+            echo "모드: mock (템플릿 초안)"
+            python3 generate.py --mock
+          else
+            echo "모드: gemini (${GEMINI_MODEL:-gemini-2.5-flash})"
+            python3 generate.py
+          fi
+
+      - name: 3) 검증기 자체 점검 (회귀 방지)
+        if: steps.gen.outcome == 'success'
+        run: |
+          python3 generate.py --selftest
+          python3 publish.py --selftest
+
+      - name: 4) 발행 (또는 dry-run 미리보기)
+        id: pub
+        if: steps.gen.outcome == 'success'
+        run: |
+          if [ "${{ steps.mode.outputs.publish }}" = "live" ]; then
+            echo "실제 발행 모드"
+            python3 publish.py --channels "${{ steps.mode.outputs.channels }}"
+          else
+            echo "DRY-RUN: 전송하지 않고 미리보기만"
+            python3 publish.py --channels "${{ steps.mode.outputs.channels }}" --dry-run
+          fi
+
+      - name: 5) 결과물 보관 (초안·검증·발행 로그)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crypto-output-${{ github.run_id }}
+          path: |
+            output/
+            logs/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 6) 실패 시 텔레그램 알림
+        if: failure()
+        run: |
+          python3 publish.py --alert "워크플로 실패 — run ${{ github.run_id }} (${GITHUB_JOB})"
