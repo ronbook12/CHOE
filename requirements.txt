@@ -1,0 +1,11 @@
+# 0원 크립토 자동화 파이프라인 — 의존성
+#
+# 이 파이프라인은 **파이썬 표준 라이브러리만** 사용합니다.
+#   collect.py  : urllib, json, xml.etree, email.utils …
+#   generate.py : urllib, json, re, hmac 없음(순수 검증 로직)
+#   publish.py  : urllib, hmac, hashlib, base64, csv …
+# 그래서 `pip install` 없이도 그대로 실행됩니다. (GitHub Actions에서 설치 실패로 막히지 않게 하려는 선택)
+#
+# 아래는 '선택' 사항입니다. 필요할 때만 주석을 풀어 쓰세요.
+# Pillow>=10.0          # 텔레그램 카드 이미지를 코드로 만들 때
+# requests>=2.31        # 다른 프로젝트와 코드를 합칠 때

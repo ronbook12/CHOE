@@ -1,0 +1,10 @@
+# 실행 결과물(초안·수집 데이터·발행 로그)은 저장소에 커밋하지 않습니다.
+# GitHub Actions에서는 실행할 때마다 새로 만들어지고, Artifacts로 내려받습니다.
+output/
+logs/
+__pycache__/
+*.pyc
+
+# 키는 절대 파일로 두지 마세요 — GitHub Secrets만 사용합니다.
+.env
+.env.*
